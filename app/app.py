@@ -45,6 +45,14 @@ wallet_inflight_transfers = Gauge(
     "wallet_inflight_transfers",
     "Number of transfers currently in flight",
 )
+wallet_balance = Gauge(
+    "wallet_balance",
+    "Current demo balance for each wallet account",
+    ["user"],
+)
+
+for user, balance in balances.items():
+    wallet_balance.labels(user=user).set(balance)
 
 
 @app.get("/balance/{user}")
@@ -89,6 +97,8 @@ async def transfer(sender: str = "alice", receiver: str = "bob", amount: float =
 
         balances[sender] -= amount
         balances[receiver] += amount
+        wallet_balance.labels(user=sender).set(balances[sender])
+        wallet_balance.labels(user=receiver).set(balances[receiver])
         wallet_transfers_total.labels(outcome="success").inc()
         wallet_requests_total.labels(endpoint="/transfer", status="200").inc()
         return {

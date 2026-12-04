@@ -226,6 +226,21 @@
         <button id="restart-prometheus" type="button">Restart Prometheus</button>
       </section>
 
+      <section class="prometheus-control" aria-label="Grafana control">
+        <div class="prometheus-info">
+          <div>
+            <h2>Grafana</h2>
+            <p id="grafana-detail" class="prometheus-detail">Checking status...</p>
+          </div>
+          <span id="grafana-state" class="status">checking</span>
+        </div>
+        <div class="app-actions">
+          <button id="start-grafana" class="primary" type="button">Start Grafana</button>
+          <button id="stop-grafana" class="danger" type="button">Stop Grafana</button>
+        </div>
+      </section>
+      <p class="footnote">When Grafana is running, open <a href="http://127.0.0.1:3000" target="_blank" rel="noopener noreferrer">http://127.0.0.1:3000</a>.</p>
+
       <div class="section-heading">
         <h2>Managed applications</h2>
         <span>Refreshes automatically</span>
@@ -238,7 +253,8 @@
         <pre><code>services\billing\main.py
 ASGI entrypoint: main:app
 Application folder: services\billing</code></pre>
-        <p>After registering, use that app's <strong>Add scrape config</strong> button as the next step. Add or update its Grafana JSON from the same card; the file is saved as <code>dashboard.json</code> in that app's folder. Import that file in Grafana to apply it.</p>
+        <p>After registering, use that app's <strong>Add scrape config</strong> button as the next step. Add or update its Grafana JSON from the same card; the manager provisions the Prometheus data source and loads the dashboard into Grafana automatically.</p>
+        <p>Use <strong>Edit</strong> to update its settings. <strong>Delete</strong> stops and unregisters the app, removes its attached scrape job, and keeps its workspace files.</p>
       </details>
       <p class="footnote">Apps are started by this manager with Uvicorn on 127.0.0.1. Apps started outside this console are shown as external and cannot be stopped here. Restart Prometheus after adding a scrape job.</p>
     </main>
@@ -249,11 +265,11 @@ Application folder: services\billing</code></pre>
       <div class="dialog-title">
         <div>
           <div class="eyebrow">Application setup</div>
-          <h2>Register application</h2>
+          <h2 id="app-dialog-title">Register application</h2>
         </div>
         <button id="close-app-dialog" class="close-button" type="button" aria-label="Close dialog">&times;</button>
       </div>
-      <p class="dialog-description">Create the application code and folder first. This registers an existing Python ASGI app; it does not generate application source code.</p>
+      <p id="app-dialog-description" class="dialog-description">Create the application code and folder first. This registers an existing Python ASGI app; it does not generate application source code.</p>
       <form id="app-form">
         <label for="app-id">Application ID</label>
         <input id="app-id" name="app_id" placeholder="billing" maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9_-]*" required>
@@ -320,6 +336,11 @@ Application folder: services\billing</code></pre>
     const prometheusState = document.querySelector("#prometheus-state");
     const prometheusDetail = document.querySelector("#prometheus-detail");
     const restartPrometheusButton = document.querySelector("#restart-prometheus");
+    const grafanaState = document.querySelector("#grafana-state");
+    const grafanaDetail = document.querySelector("#grafana-detail");
+    const startGrafanaButton = document.querySelector("#start-grafana");
+    const stopGrafanaButton = document.querySelector("#stop-grafana");
+    let editingApplicationId = null;
 
     function showNotice(message, isError = false) {
       notice.textContent = message;
@@ -388,6 +409,13 @@ Application folder: services\billing</code></pre>
         stop.textContent = "Stop";
         stop.disabled = !["running", "starting"].includes(application.status);
         stop.addEventListener("click", () => controlApplication(application.id, "stop"));
+        const edit = document.createElement("button");
+        edit.textContent = "Edit";
+        edit.addEventListener("click", () => openApplicationDialog(application));
+        const remove = document.createElement("button");
+        remove.className = "danger";
+        remove.textContent = "Delete";
+        remove.addEventListener("click", () => deleteApplication(application.id, application.name));
         const configureScrape = document.createElement("button");
         configureScrape.textContent = application.scrape_job_name ? "Scrape config attached" : "Add scrape config";
         configureScrape.disabled = Boolean(application.scrape_job_name);
@@ -395,7 +423,7 @@ Application folder: services\billing</code></pre>
         const dashboardButton = document.createElement("button");
         dashboardButton.textContent = application.dashboard_exists ? "Update JSON" : "Add JSON";
         dashboardButton.addEventListener("click", () => fileInput.click());
-        actions.append(start, stop, configureScrape, dashboardButton);
+        actions.append(start, stop, edit, remove, configureScrape, dashboardButton);
 
         const fileInput = document.createElement("input");
         fileInput.className = "file-picker";
@@ -443,6 +471,39 @@ Application folder: services\billing</code></pre>
       }
     }
 
+    async function refreshGrafana() {
+      try {
+        const status = await requestJson("/api/grafana/status");
+        grafanaState.textContent = status.status;
+        grafanaState.className = `status ${status.status}`;
+        grafanaDetail.textContent = status.detail;
+        startGrafanaButton.disabled = ["running", "starting", "external"].includes(status.status);
+        stopGrafanaButton.disabled = !["running", "starting"].includes(status.status);
+      } catch (error) {
+        grafanaState.textContent = "unavailable";
+        grafanaState.className = "status failed";
+        grafanaDetail.textContent = error.message || "Could not read Grafana status.";
+        startGrafanaButton.disabled = true;
+        stopGrafanaButton.disabled = true;
+      }
+    }
+
+    async function controlGrafana(action) {
+      const button = action === "start" ? startGrafanaButton : stopGrafanaButton;
+      const label = action === "start" ? "Start Grafana" : "Stop Grafana";
+      button.disabled = true;
+      button.textContent = action === "start" ? "Starting..." : "Stopping...";
+      try {
+        const result = await requestJson(`/api/grafana/${action}`, { method: "POST" });
+        showNotice(result.message);
+      } catch (error) {
+        showNotice(error.message || `Could not ${action} Grafana.`, true);
+      } finally {
+        await refreshGrafana();
+        button.textContent = label;
+      }
+    }
+
     async function controlApplication(appId, action) {
       try {
         const result = await requestJson(`/api/applications/${encodeURIComponent(appId)}/${action}`, {
@@ -451,6 +512,57 @@ Application folder: services\billing</code></pre>
         showNotice(result.message);
       } catch (error) {
         showNotice(error.message || `Could not ${action} application.`, true);
+      } finally {
+        await refreshApplications();
+      }
+    }
+
+    function openApplicationDialog(application = null) {
+      editingApplicationId = application ? application.id : null;
+      appForm.reset();
+      const appIdInput = document.querySelector("#app-id");
+      appIdInput.readOnly = Boolean(application);
+      document.querySelector("#app-dialog-title").textContent =
+        application ? "Edit application" : "Register application";
+      document.querySelector("#app-dialog-description").textContent = application
+        ? "Application ID cannot be changed. Runtime setting changes stop the app; start it again to apply them."
+        : "Create the application code and folder first. This registers an existing Python ASGI app; it does not generate application source code.";
+      if (application) {
+        appIdInput.value = application.id;
+        document.querySelector("#app-name").value = application.name;
+        document.querySelector("#app-description").value = application.description || "";
+        document.querySelector("#app-directory").value = application.app_directory;
+        document.querySelector("#app-entrypoint").value = application.entrypoint;
+        document.querySelector("#app-port").value = application.port;
+      } else {
+        document.querySelector("#app-entrypoint").value = "main:app";
+        document.querySelector("#app-port").value = "8001";
+      }
+      document.querySelector("#register-app-button").textContent =
+        application ? "Save changes" : "Register application";
+      addAppDialog.showModal();
+    }
+
+    function closeApplicationDialog() {
+      addAppDialog.close();
+      editingApplicationId = null;
+      appForm.reset();
+      document.querySelector("#app-id").readOnly = false;
+      document.querySelector("#register-app-button").textContent = "Register application";
+    }
+
+    async function deleteApplication(appId, appName) {
+      const confirmed = window.confirm(
+        `Delete "${appName}" from the manager? This stops and unregisters the app, removes its Prometheus scrape job, and keeps its workspace files.`
+      );
+      if (!confirmed) return;
+      try {
+        const result = await requestJson(`/api/applications/${encodeURIComponent(appId)}`, {
+          method: "DELETE",
+        });
+        showNotice(result.message);
+      } catch (error) {
+        showNotice(error.message || "Could not delete the application.", true);
       } finally {
         await refreshApplications();
       }
@@ -484,37 +596,42 @@ Application folder: services\billing</code></pre>
       }
     }
 
-    document.querySelector("#open-app-dialog").addEventListener("click", () => addAppDialog.showModal());
-    document.querySelector("#close-app-dialog").addEventListener("click", () => addAppDialog.close());
-    document.querySelector("#cancel-app-dialog").addEventListener("click", () => addAppDialog.close());
+    document.querySelector("#open-app-dialog").addEventListener("click", () => openApplicationDialog());
+    document.querySelector("#close-app-dialog").addEventListener("click", closeApplicationDialog);
+    document.querySelector("#cancel-app-dialog").addEventListener("click", closeApplicationDialog);
     document.querySelector("#close-scrape-dialog").addEventListener("click", () => scrapeDialog.close());
     document.querySelector("#cancel-scrape-dialog").addEventListener("click", () => scrapeDialog.close());
     restartPrometheusButton.addEventListener("click", restartPrometheus);
+    startGrafanaButton.addEventListener("click", () => controlGrafana("start"));
+    stopGrafanaButton.addEventListener("click", () => controlGrafana("stop"));
 
     appForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const submit = document.querySelector("#register-app-button");
+      const appId = editingApplicationId;
+      const isEditing = appId !== null;
       submit.disabled = true;
-      submit.textContent = "Registering...";
+      submit.textContent = isEditing ? "Saving..." : "Registering...";
       try {
         const formData = Object.fromEntries(new FormData(appForm).entries());
         formData.port = Number(formData.port);
-        const result = await requestJson("/api/applications", {
-          method: "POST",
+        if (isEditing) delete formData.app_id;
+        const url = isEditing
+          ? `/api/applications/${encodeURIComponent(appId)}`
+          : "/api/applications";
+        const result = await requestJson(url, {
+          method: isEditing ? "PUT" : "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(formData),
         });
-        addAppDialog.close();
-        appForm.reset();
-        document.querySelector("#app-entrypoint").value = "main:app";
-        document.querySelector("#app-port").value = "8001";
+        closeApplicationDialog();
         showNotice(result.message);
         await refreshApplications();
       } catch (error) {
-        showNotice(error.message || "Could not register the application.", true);
+        showNotice(error.message || "Could not save the application.", true);
       } finally {
         submit.disabled = false;
-        submit.textContent = "Register application";
+        submit.textContent = editingApplicationId ? "Save changes" : "Register application";
       }
     });
 
@@ -545,9 +662,11 @@ Application folder: services\billing</code></pre>
 
     refreshApplications();
     refreshPrometheus();
+    refreshGrafana();
     window.setInterval(() => {
       refreshApplications();
       refreshPrometheus();
+      refreshGrafana();
     }, 2000);
   </script>
 </body>
