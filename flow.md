@@ -77,6 +77,4 @@ Grafana reads dashboards from `D:\Monitoring\grafana-provisioning\files` and dis
 
 Prometheus and Grafana run on the Infrastructure VM and can remain running while apps are stopped. If the UI has buttons to start or stop them, those buttons must call authenticated service-control endpoints on the Infrastructure VM.
 
-## Current implementation status
 
-The workspace currently runs the manager, Prometheus, and Grafana locally. The Infrastructure VM API and the manager's cross-VM requests described in this document are not implemented yet. The IP addresses, API host, API paths, and `D:\Monitoring\...` folders above are examples to configure for deployment.
